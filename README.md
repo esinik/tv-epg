@@ -20,9 +20,8 @@ Akış şöyle:
 ```
    GitHub Actions  (günde 2 kez, otomatik)
         │
-        │  1. iptv-org/epg'yi indirir, TV operatörü sitelerinden
-        │     7 günlük akışı çeker                        →  guide.xml
-        │  2. convert.mjs bunu uygulamanın formatına çevirir →  turkey.json
+        │  1. Türksat akışını çeker                       →  build/turksat.json
+        │  2. merge.mjs Mac'te üretilen veriyle birleştirir →  turkey.json
         │  3. check.mjs dosyayı kontrol eder (bozuksa durur)
         ▼
    GitHub Pages
@@ -134,8 +133,8 @@ Sıklığı değiştirmek istersen `.github/workflows/build-epg.yml` içinden d�
 
 | Kırmızı olan adım | Anlamı | Ne yapmalı |
 |---|---|---|
-| `iptv-org/epg ile XMLTV üret` | Kaynak site yapısını değiştirmiş veya erişilemiyor | `build-epg.yml` içindeki `--sites=` listesinden sorunlu siteyi çıkar, tek siteyle dene |
-| `Çıktıyı doğrula` | Veri geldi ama beklenenden az | Aynı çalışmanın altındaki **Artifacts → guide-xml** dosyasını indir, ham veriye bak |
+| `Akşam kapsamı uyarısı` | Yayınlandı ama akşam saatleri boş; bir kaynak ölmüş | Mac'teki `~/Library/Logs/tv-akisi-epg/run.log`'a bak |
+| `Çıktıyı doğrula` | Veri geldi ama beklenenden az | Çalışmanın "birleştir" adımındaki kaynak sayılarına bak |
 | `deploy` | Pages ayarı eksik | Adım 3'ü kontrol et: Source **GitHub Actions** mı? |
 
 Doğrulama adımı bilerek sert: bozuk dosya yayınlanmaz, Pages'teki **eski çalışan dosya**
@@ -155,6 +154,8 @@ sabitte (Adım 6). JSON gelmiyorsa Actions'a bak.
 |---|---|
 | `.github/workflows/build-epg.yml` | Zamanlama + tüm adımlar. GitHub bu dosyayı okuyup çalıştırıyor |
 | `convert.mjs` | XMLTV → uygulamanın JSON formatı |
+| `fetch-extra.mjs` | tvplus, Türksat ve beIN SPORTS çekicisi |
+| `merge.mjs` | Kaynakları birleştirir, boşlukları doldurur |
 | `check.mjs` | Yayın öncesi kalite kontrolü |
 | `channels.overrides.json` | Kanal adı/kategori düzeltmeleri |
 | `public/index.html` | Adresin kök sayfası (açıklama metni) |
@@ -163,36 +164,20 @@ sabitte (Adım 6). JSON gelmiyorsa Actions'a bak.
 
 ## Ayarlamak isteyebileceklerin
 
-**Hangi siteler.** `build-epg.yml` içindeki `--sites=` satırı. iptv-org/epg'nin
-`SITES.md` dosyası dördünü de 🟢 gösteriyor ama **07.08.2026'da tek tek denendiğinde**
-tablo şöyle çıktı:
+**Kaynaklar** (24.12.2026 ölçümü):
 
-| Site | TR IP'den (yerel) | GitHub runner'dan (ABD IP) |
+| Kaynak | Nerede çekiliyor | Durum |
 |---|---|---|
-| `dsmart.com.tr` | çalışıyor | **çalışıyor** ✅ |
-| `digiturk.com.tr` | 5/5 kanal, çok hızlı | 112 kanalın hepsine **403** |
-| `tvplus.com.tr` | 4/5 kanal | 1050 istekten 26'sı |
-| `turksatkablo.com.tr` | sertifika zinciri bozuk | aynı hata |
+| tvplus (`fetch-extra.mjs`) | Mac | ~140 kanal, 7 tam gün, tür bilgisi var — ana kaynak |
+| digiturk (iptv-org grabber) | Mac | **21:00'den sonrasını hiç vermiyor**; tvplus'ta olmayan kanallar için |
+| beIN SPORTS (`fetch-extra.mjs`) | Mac | resmî haftalık sayfa, 5 kanal |
+| Türksat Kablo (`fetch-extra.mjs`) | GitHub | bugün + 2 gün; Mac kapalıyken yedek |
+| dsmart | — | Ekim 2026'dan beri 403, kullanılmıyor |
 
-Yani **GitHub'ın sunucusundan erişilebilen tek kaynak `dsmart`** — pipeline bu yüzden
-onunla çalışıyor. digiturk ve tvplus Türkiye'den bakınca sorunsuz; yurt dışı IP'yi
-engelliyorlar.
+`merge.mjs` öncelik sırasıyla birleştirir: sonraki kaynak yalnızca boş zamanı doldurur.
+`check.mjs` akşam 21:30/22:30 kapsamını ölçer; %60'ın altında CI kırmızıya döner.
 
-### Ulusal kanal eksiği
-
-dsmart'ın listesinde TRT 1, Show TV, NTV, CNN Türk, Haber Türk, teve2 var ama
-**ATV, Kanal D, Star TV, NOW, TV8, FOX yok**. Bunları eklemenin tek yolu grab adımını
-**Türkiye IP'sinden** çalıştırmak:
-
-- **Self-hosted runner:** kendi Mac'ine GitHub runner kur, workflow'da `runs-on: self-hosted`
-  yaz. Workflow aynı kalır, sadece nerede çalıştığı değişir.
-- **Yerel script + push:** aşağıdaki "Kendi bilgisayarında" adımlarını bir launchd/cron
-  görevine bağla, üretilen `turkey.json`'ı repoya push et; Pages onu yayınlar.
-- **TR çıkışlı proxy/VPS:** grab `--proxy socks5://...` destekliyor (ücretli).
-
-Üçü de Mac'in o saatte açık olmasını ya da para harcamayı gerektiriyor. Uygulama
-offline-first olduğu ve 7 günlük akış indirdiği için **bir günün kaçması kullanıcıya
-yansımaz**.
+tvplus kanal listesi: `local/tvplus.channels.xml`. Kanal eklemek/çıkarmak için orayı düzenle.
 
 **Kaç günlük akış.** `--days=7`. Uygulamadaki gün seçici ±7 gün gösteriyor, 7 yeterli.
 

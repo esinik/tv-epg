@@ -4,15 +4,8 @@ on:
   schedule:
     # 03:00 ve 15:00 (TR saati). GitHub cron UTC çalışır.
     - cron: "0 0,12 * * *"
-  # Elle çalıştırırken kapsamı daraltabilirsin: tek site + 1 gün ile hızlı deneme.
   workflow_dispatch:
     inputs:
-      sites:
-        description: "Kaynak siteler (virgülle)"
-        default: "dsmart.com.tr"
-      days:
-        description: "Kaç günlük akış"
-        default: "7"
       publish:
         description: "Pages'e yayınla"
         type: boolean
@@ -31,6 +24,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      evening: ${{ steps.check.outputs.evening }}
     steps:
       - uses: actions/checkout@v4
 
@@ -38,53 +33,24 @@ jobs:
         with:
           node-version: "20"
 
-      # Kaynak site seçimi (07.08.2026'da dördü de hem TR IP'den hem GitHub
-      # runner'dan tek tek denendi):
-      #   dsmart.com.tr       -> runner'dan ÇALIŞIYOR (tek gün: 57 kanal/1824 program)
-      #   digiturk.com.tr     -> TR IP'den mükemmel, runner'dan 112 kanalın hepsine 403
-      #   tvplus.com.tr       -> TR IP'den çalışıyor, runner'dan "undefined headers"
-      #   turksatkablo.com.tr -> sertifika zinciri bozuk, her yerden başarısız
-      # Yani GitHub'ın ABD IP'sinden erişilebilen tek kaynak dsmart.
-      # digiturk/tvplus eklemek istersen TR IP'li bir makinede çalıştırman gerekir.
-      - name: iptv-org/epg ile XMLTV üret
-        env:
-          SITES: ${{ inputs.sites || 'dsmart.com.tr' }}
-          DAYS: ${{ inputs.days || '7' }}
-        run: |
-          git clone --depth 1 https://github.com/iptv-org/epg.git .epg
-          cd .epg
-          npm ci
-          npm run grab --- \
-            --sites="$SITES" \
-            --lang=tr \
-            --days="$DAYS" \
-            --timeout=20000 \
-            --maxConnections=5 \
-            --output=../guide.xml
-
-      - name: JSON'a dönüştür
+      # Asıl veri Ertan'ın Mac'inde (TR IP) üretilip data/digiturk.json olarak
+      # işleniyor (bkz. local/run.sh): tvplus + digiturk + beIN SPORTS. Türksat
+      # GitHub'dan erişilebilen kaynak; bugün + 2 günü taze tutuyor, yani Mac
+      # kapalı kalsa da akşamlar dolu kalır. (dsmart Ekim 2026'dan beri 403.)
+      - name: Türksat Kablo akışını çek
         run: |
           npm install
-          node convert.mjs guide.xml build/dsmart.json
+          node fetch-extra.mjs turksat build/turksat.json || echo "::warning::Türksat çekilemedi"
 
-      # digiturk ABD IP'sine 403 verdiği için burada çekilemiyor; ATV dahil o
-      # kanallar Ertan'ın Mac'inde (TR IP) üretilip data/digiturk.json olarak
-      # işleniyor (bkz. local/run.sh). Dosya yoksa ya da eskiyse yayın yine
-      # dsmart'la devam eder.
-      - name: Yerel digiturk verisiyle birleştir
-        run: node merge.mjs public/turkey.json build/dsmart.json data/digiturk.json
+      - name: Yerel veriyle birleştir
+        run: node merge.mjs public/turkey.json data/digiturk.json build/turksat.json
+
+      - name: Birleştirme testi
+        run: node --test merge.test.mjs
 
       - name: Çıktıyı doğrula
+        id: check
         run: node check.mjs public/turkey.json
-
-      - name: Ham XMLTV'yi hata ayıklama için sakla
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: guide-xml
-          path: guide.xml
-          retention-days: 7
-          if-no-files-found: ignore
 
       # Zamanlanmış çalışmada `inputs.publish` null'dır ve GitHub ifadelerinde
       # null == false sayıldığı için `inputs.publish != false` yayını ATLIYORDU.
@@ -105,3 +71,10 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+
+      # Yayın yapıldı ama akşam saatleri boş: kırmızıya dön ki e-posta gelsin.
+      - name: Akşam kapsamı uyarısı
+        if: needs.build.outputs.evening == 'missing'
+        run: |
+          echo "::error::Akşam (21:30/22:30) kanalların %60'ından azı dolu; kaynaklardan biri ölmüş olabilir"
+          exit 1

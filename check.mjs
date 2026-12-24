@@ -4,7 +4,7 @@
 //
 //   node check.mjs public/turkey.json
 
-import { readFileSync } from 'node:fs'
+import { appendFileSync, readFileSync } from 'node:fs'
 
 const [, , path = 'public/turkey.json'] = process.argv
 
@@ -45,6 +45,25 @@ if (errors.length) {
   console.error('DOĞRULAMA BAŞARISIZ:')
   for (const e of errors) console.error(` - ${e}`)
   process.exit(1)
+}
+
+// Asıl izlenen saat burası: digiturk 21:00'de bitiyor, dolduran kaynak sessizce
+// ölünce akşamlar iki ay boş yayınlandı. Yayını durdurmaz (yarım veri hiç yoktan
+// iyi) ama iş akışını/Mac bildirimini kırmızıya çevirir.
+const today = new Date(now + 3 * 3_600_000).toISOString().slice(0, 10)
+for (const time of ['21:30', '22:30']) {
+  const at = Date.parse(`${today}T${time}:00+03:00`)
+  const live = new Set(
+    data.programmes
+      .filter((p) => Date.parse(p.start) <= at && at < Date.parse(p.stop))
+      .map((p) => p.channel)
+  ).size
+  const percent = Math.round((live / data.channels.length) * 100)
+  console.log(`akşam kapsamı ${time}: ${live}/${data.channels.length} kanal (%${percent})`)
+  if (percent < 60) {
+    console.log('AKŞAM_EKSİK')
+    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, 'evening=missing\n')
+  }
 }
 
 console.log(

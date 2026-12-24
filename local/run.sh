@@ -1,12 +1,12 @@
 #!/bin/bash
-# digiturk akışını bu Mac'ten (Türkiye IP) çeker, dönüştürür ve repoya işler.
+# tvplus, digiturk ve beIN akışını bu Mac'ten (Türkiye IP) çeker, dönüştürür ve repoya işler.
 #
 #   ./local/run.sh            # normal çalışma (launchd bunu çağırır)
 #   ./local/run.sh --no-push  # sadece üret, push etme (deneme için)
 #
 # Neden Mac'te: digiturk.com.tr GitHub runner'ının ABD IP'sine 403 veriyor,
 # Türkiye'den sorunsuz cevap veriyor. Üretilen data/digiturk.json'ı CI her
-# çalıştığında taze dsmart verisiyle birleştirip yayınlıyor.
+# çalıştığında taze Türksat verisiyle birleştirip yayınlıyor.
 set -uo pipefail
 
 cd "$(dirname "$0")/.."
@@ -79,15 +79,11 @@ else
   git clone --depth 1 --quiet https://github.com/iptv-org/epg.git "$EPG_DIR" || fail "iptv-org/epg klonlanamadı"
 fi
 
-( cd "$EPG_DIR" && npm ci --silent ) || fail "epg bağımlılıkları kurulamadı"
+( cd "$EPG_DIR" && npm ci --silent ) || echo "  uyarı: epg bağımlılıkları kurulamadı"
 
 # 2) Çek
 GUIDE="$REPO_DIR/.local-guide.xml"
 rm -f "$GUIDE"
-# tvplus de eklendi: 16.08.2026'da Türksat 3A kapanınca digiturk ve dsmart
-# rehberlerinden TRT ailesi + ücretsiz ulusal haber kanalları (Sözcü, Ekol,
-# Bengütürk, GZT, TRT Çocuk/Türk...) düştü; tvplus bunları hâlâ listeliyor.
-# tvplus GitHub runner'ından çöküyor ama TR IP'den çalışıyor, yani buraya ait.
 ( cd "$EPG_DIR" && npm run grab --- \
     --sites=digiturk.com.tr \
     --lang=tr \
@@ -95,23 +91,10 @@ rm -f "$GUIDE"
     --timeout=20000 \
     --maxConnections=5 \
     --output="$GUIDE" ) >"$GRAB_LOG" 2>&1 \
-  || { tail -20 "$GRAB_LOG"; fail "digiturk çekimi başarısız (ayrıntı: $GRAB_LOG)"; }
+  || { tail -20 "$GRAB_LOG"; echo "  uyarı: digiturk çekimi başarısız (ayrıntı: $GRAB_LOG)"; }
 
-# tvplus yalnızca local/tvplus.channels.xml'deki 4 kanal için; sitenin tamamını
-# çekmek koşumu 80+ dakikaya çıkarıyordu. Başarısız olursa digiturk'le devam.
-TVPLUS_GUIDE="$REPO_DIR/.local-tvplus.xml"
-rm -f "$TVPLUS_GUIDE"
-( cd "$EPG_DIR" && npm run grab --- \
-    --channels="$REPO_DIR/local/tvplus.channels.xml" \
-    --lang=tr \
-    --days=7 \
-    --timeout=20000 \
-    --maxConnections=2 \
-    --output="$TVPLUS_GUIDE" ) >>"$GRAB_LOG" 2>&1 \
-  || echo "  uyarı: tvplus çekimi başarısız, yalnızca digiturk kullanılacak"
 grep -E "done in|saving to" "$GRAB_LOG" | sed 's/^/  /'
 
-[ -s "$GUIDE" ] || fail "guide.xml boş çıktı"
 
 # 3) Dönüştür (CI ile aynı dönüştürücü — id/saat mantığı tek yerde)
 npm install --silent >/dev/null 2>&1 || true
@@ -128,18 +111,24 @@ fi
 
 # Kaynak her koşumda farklı bir alt küme döndürüyor (bir sefer ATV geliyor,
 # ötekinde gelmiyor). Yeni çekim kazanır, eksik kalan kanallar son bilinen
-# veriyle tamamlanır; 2 günden eski programlar budanır ki dosya şişmesin.
+# veriyle tamamlanır; 1 günden eski programlar budanır ki dosya şişmesin.
 mkdir -p build
-node convert.mjs "$GUIDE" build/new.json || fail "dönüştürme başarısız"
-TVPLUS_JSON=""
-if [ -s "$TVPLUS_GUIDE" ] && node convert.mjs "$TVPLUS_GUIDE" build/tvplus.json; then
-  TVPLUS_JSON=build/tvplus.json
+rm -f build/new.json build/tvplus.json build/bein.json
+if [ -s "$GUIDE" ]; then
+  node convert.mjs "$GUIDE" build/new.json || echo "  uyarı: digiturk dönüştürülemedi"
 fi
+# digiturk 21:00'den sonrasını hiç vermiyor; akşamı tvplus dolduruyor ve daha
+# zengin olduğu için (tür bilgisi, 7 tam gün) önceliği de onda. Biri düşerse
+# diğerleriyle devam edilir. Türksat'ı CI kendisi çekiyor.
+for source in tvplus bein; do
+  node fetch-extra.mjs "$source" "build/$source.json" || echo "  uyarı: $source çekimi başarısız"
+done
+[ -s build/tvplus.json ] || [ -s build/new.json ] || fail "tvplus da digiturk de veri vermedi"
 if [ -f "$REPO_DIR/.digiturk.prev.json" ]; then
-  node merge.mjs data/digiturk.json build/new.json $TVPLUS_JSON "$REPO_DIR/.digiturk.prev.json" --drop-past-days=2 \
+  node merge.mjs data/digiturk.json build/tvplus.json build/new.json build/bein.json "$REPO_DIR/.digiturk.prev.json" --drop-past-days=1 \
     || fail "birleştirme başarısız"
 else
-  node merge.mjs data/digiturk.json build/new.json $TVPLUS_JSON || fail "birleştirme başarısız"
+  node merge.mjs data/digiturk.json build/tvplus.json build/new.json build/bein.json || fail "birleştirme başarısız"
 fi
 
 NEW_COUNT=$(node -e 'try{console.log(require("./data/digiturk.json").programmes.length)}catch(e){console.log(0)}')
@@ -165,7 +154,12 @@ else
   ATV="ATV yok ⚠︎"
 fi
 
-rm -f "$GUIDE" "$TVPLUS_GUIDE"
+# Akşam saatleri boşsa bildirimde görünsün; veri yine de yayınlanır.
+CHECK=$(node check.mjs data/digiturk.json 2>&1)
+echo "$CHECK" | sed 's/^/  /'
+case "$CHECK" in *AKŞAM_EKSİK*) ATV="$ATV · AKŞAM EKSİK ⚠︎" ;; esac
+
+rm -f "$GUIDE"
 
 if [ "${1:-}" = "--no-push" ]; then
   echo "  (--no-push) data/digiturk.json güncellendi, push edilmedi"
